@@ -550,35 +550,38 @@ const WORDS_DATA = [
       toast("이 브라우저에서는 발음 재생을 지원하지 않아요. 사파리·크롬에서 열어 주세요.");
       return;
     }
-    var go = function(){
-      try{
-        var u = new SpeechSynthesisUtterance(String(text));
-        u.lang = "en-US";
-        u.rate = rate || 0.9;
-        u.pitch = 1;
-        u.volume = 1;
-        if(speech.voice) u.voice = speech.voice;
-        u.onerror = function(ev){
-          var e = ev && ev.error;
-          if(e === "interrupted" || e === "canceled") return;
-          var vs = [];
-          try{ vs = window.speechSynthesis.getVoices() || []; }catch(err){ vs = []; }
-          var hasEn = vs.some(function(v){ return /^en([-_]|$)/i.test(v.lang); });
-          if(!hasEn) toast("이 기기에서 영어 음성을 찾지 못했어요. 설정에서 음성을 확인해 주세요.");
-        };
-        window.speechSynthesis.speak(u);
-      }catch(e){
-        toast("발음을 재생하지 못했어요.");
-      }
-    };
     try{
-      if(window.speechSynthesis.speaking || window.speechSynthesis.pending){
-        window.speechSynthesis.cancel();
-        setTimeout(go, 90);
-      }else{
-        go();
-      }
-    }catch(e){ go(); }
+      var ss = window.speechSynthesis;
+      if(ss.paused) ss.resume();
+      if(ss.speaking || ss.pending) ss.cancel();
+
+      var u = new SpeechSynthesisUtterance(String(text));
+      u.lang = "en-US";
+      u.rate = rate || 0.9;
+      u.pitch = 1;
+      u.volume = 1;
+      if(speech.voice && speech.voice.localService) u.voice = speech.voice;
+
+      var started = false;
+      u.onstart = function(){ started = true; };
+      u.onerror = function(ev){
+        var e = ev && ev.error;
+        if(e === "interrupted" || e === "canceled") return;
+        var vs = [];
+        try{ vs = ss.getVoices() || []; }catch(err){ vs = []; }
+        var hasEn = vs.some(function(v){ return /^en([-_]|$)/i.test(v.lang); });
+        if(!hasEn) toast("이 기기에서 영어 음성을 찾지 못했어요. 설정에서 음성을 확인해 주세요.");
+        else toast("발음을 재생하지 못했어요. 무음 모드를 끄고 다시 눌러 보세요.");
+      };
+      ss.speak(u);
+      setTimeout(function(){
+        if(!started && !ss.speaking && !ss.pending){
+          toast("소리가 안 나면 아이폰 무음 모드 해제 후 Safari에서 열어 보세요.");
+        }
+      }, 750);
+    }catch(e){
+      toast("발음을 재생하지 못했어요.");
+    }
   }
   function sayWord(id){ var w = BY_ID[id]; if(w) say(w.word, 0.85); }
   function saySentence(id){ var w = BY_ID[id]; if(w && w.example) say(w.example, 0.95); }
