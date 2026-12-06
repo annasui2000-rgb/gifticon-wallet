@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
   ==========================================================================
-  📘 비즈니스 영어 단어장 & 퀴즈 테스트  (단일 HTML 파일 · 외부 연결 없음)
-  마지막 업데이트: 2026-12-02 (1~8일차 40개)
+  📘 비즈니스 영어 단어장 & 퀴즈 테스트
+  마지막 업데이트: 2026-12-07 (발음 MP3 재생 추가 · 1~10일차 50개)
   --------------------------------------------------------------------------
   ▶ 매일 단어를 추가하는 곳은 딱 한 군데입니다: 아래 WORDS_DATA 배열
   ▶ 형식:
@@ -10,6 +10,9 @@
         pron:"레버리지", meaning:"활용하다", example:"...", translation:"..." }
   ▶ 배열 끝에 객체 한 줄만 추가하면 단어장·플래시카드·퀴즈·일차 필터에
     자동으로 반영됩니다. (아래 앱 코드는 고칠 필요 없음)
+  ▶ 발음은 audio/<단어키>-w.mp3, 예문은 audio/<단어키>-s.mp3 를 먼저 재생하고,
+    파일이 없으면 사전 음원 → 기기 음성합성 순서로 시도합니다.
+    새 단어의 MP3 는 python3 vocab/tools/build_audio.py 로 만들 수 있습니다.
   ==========================================================================
 -->
 <html lang="ko">
@@ -523,7 +526,10 @@ const WORDS_DATA = [
   function wrongTotal(){ return WORDS.filter(function(w){ return wrongCount(w.id) > 0; }).length; }
 
   /* =========================================================
-     3. 발음 (Web Speech API)
+     3. 발음
+        1순위 실제 MP3 오디오(<audio>) → 2순위 사전 음원 → 3순위 음성합성
+        아이폰 사파리는 음성합성이 무음으로 실패하는 경우가 많고,
+        음성합성은 무음 스위치에 막히지만 MP3 재생은 무음 모드에서도 들립니다.
      ========================================================= */
   var speech = {
     supported: (typeof window !== "undefined" && "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function"),
@@ -552,9 +558,87 @@ const WORDS_DATA = [
     }
   };
 
-  function say(text, rate){
+  var AUDIO_DIR = "audio/";   /* vocab/audio/*.mp3 — tools/build_audio.py 로 생성 */
+  var FALLBACK_MSG = "발음을 재생하지 못했어요. 무음 모드를 끄고 볼륨을 확인해 주세요.";
+
+  var player = null;
+  try{
+    player = new Audio();
+    player.preload = "auto";
+    player.setAttribute("playsinline", "");
+    player.playsInline = true;
+  }catch(e){ player = null; }
+
+  /* 단어 → 파일 이름 (tools/build_audio.py 의 word_key 규칙과 같아야 합니다) */
+  function audioKey(word){
+    return String(word || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+  function dictAudioUrl(text){
+    return "https://dict.youdao.com/dictvoice?type=2&audio=" + encodeURIComponent(String(text));
+  }
+
+  var audioSeq = 0;
+  /* sources: [{url, rate}] — 앞에서부터 차례로 시도하고, 모두 실패하면 onFail() */
+  function playAudio(sources, onFail){
+    if(!player || !sources || !sources.length){ if(onFail) onFail(); return; }
+    var token = ++audioSeq;
+    var idx = 0;
+
+    function clearHandlers(){
+      try{ player.onerror = null; player.onended = null; }catch(e){}
+    }
+
+    function next(){
+      if(token !== audioSeq) return;
+      if(idx >= sources.length){
+        clearHandlers();
+        try{ player.pause(); }catch(e){}
+        if(onFail) onFail();
+        return;
+      }
+      var item = sources[idx++];
+      var settled = false;
+      var mine = idx;
+
+      clearHandlers();
+      try{ player.pause(); }catch(e){}
+
+      player.onerror = function(){
+        if(settled || token !== audioSeq) return;
+        settled = true; next();
+      };
+
+      if(item.rate){ try{ player.playbackRate = item.rate; }catch(e){} }
+
+      try{ player.src = item.url; }catch(e){
+        if(!settled){ settled = true; next(); }
+        return;
+      }
+
+      var p = null;
+      try{ p = player.play(); }catch(e){ p = null; }
+      if(p && typeof p.then === "function"){
+        p.then(function(){ /* 재생 시작됨 */ }, function(err){
+          if(err && err.name === "AbortError") return;   /* 다음 소스로 넘기며 스스로 멈춘 경우 */
+          if(settled || token !== audioSeq) return;
+          settled = true; next();
+        });
+      }
+
+      /* 6초 안에 재생이 시작되지 않으면 다음 소스로 넘어갑니다 */
+      setTimeout(function(){
+        if(token !== audioSeq || settled || idx !== mine) return;
+        if(player.paused){ settled = true; next(); }
+      }, 6000);
+    }
+
+    next();
+  }
+
+  /* 3순위: 기기 음성합성(Web Speech API) */
+  function sayFallback(text, rate){
     if(!speech.supported){
-      toast("이 브라우저에서는 발음 재생을 지원하지 않아요. 사파리·크롬에서 열어 주세요.");
+      toast(FALLBACK_MSG);
       return;
     }
     try{
@@ -578,20 +662,42 @@ const WORDS_DATA = [
         try{ vs = ss.getVoices() || []; }catch(err){ vs = []; }
         var hasEn = vs.some(function(v){ return /^en([-_]|$)/i.test(v.lang); });
         if(!hasEn) toast("이 기기에서 영어 음성을 찾지 못했어요. 설정에서 음성을 확인해 주세요.");
-        else toast("발음을 재생하지 못했어요. 무음 모드를 끄고 다시 눌러 보세요.");
+        else toast(FALLBACK_MSG);
       };
       ss.speak(u);
       setTimeout(function(){
-        if(!started && !ss.speaking && !ss.pending){
-          toast("소리가 안 나면 아이폰 무음 모드 해제 후 Safari에서 열어 보세요.");
-        }
-      }, 750);
+        if(!started && !ss.speaking && !ss.pending) toast(FALLBACK_MSG);
+      }, 1200);
     }catch(e){
-      toast("발음을 재생하지 못했어요.");
+      toast(FALLBACK_MSG);
     }
   }
-  function sayWord(id){ var w = BY_ID[id]; if(w) say(w.word, 0.85); }
-  function saySentence(id){ var w = BY_ID[id]; if(w && w.example) say(w.example, 0.95); }
+
+  /* 공용: 사전 음원 → 음성합성 */
+  function say(text, rate){
+    var t = String(text == null ? "" : text).trim();
+    if(!t) return;
+    playAudio([{ url: dictAudioUrl(t), rate: rate || 0.95 }], function(){ sayFallback(t, rate); });
+  }
+
+  /* 단어 발음: 우리 MP3 → 사전 음원 → 음성합성 */
+  function sayWord(id){
+    var w = BY_ID[id]; if(!w) return;
+    var key = audioKey(w.word);
+    var list = [];
+    if(key) list.push({ url: AUDIO_DIR + key + "-w.mp3", rate: 1 });
+    list.push({ url: dictAudioUrl(w.word), rate: 0.95 });
+    playAudio(list, function(){ sayFallback(w.word, 0.85); });
+  }
+
+  /* 예문 듣기: 우리 MP3 → 음성합성 (사전 음원은 긴 문장을 읽지 못함) */
+  function saySentence(id){
+    var w = BY_ID[id]; if(!w || !w.example) return;
+    var key = audioKey(w.word);
+    var list = [];
+    if(key) list.push({ url: AUDIO_DIR + key + "-s.mp3", rate: 1 });
+    playAudio(list, function(){ sayFallback(w.example, 0.95); });
+  }
 
   /* =========================================================
      4. 화면 상태
@@ -1126,6 +1232,8 @@ const WORDS_DATA = [
     if(state.tab === tab) return;
     state.tab = tab;
     try{ if(speech.supported) window.speechSynthesis.cancel(); }catch(e){}
+    try{ if(player) player.pause(); }catch(e){}
+    audioSeq++;
     render();
     window.scrollTo(0, 0);
   }
@@ -1370,7 +1478,7 @@ const WORDS_DATA = [
   try{ window.speechSynthesis && window.speechSynthesis.getVoices(); }catch(e){}
 
   /* 콘솔에서 데이터 확인용 (수정하지 않아도 됨) */
-  window.BIZ_VOCAB = { words: WORDS, days: DAYS, store: store };
+  window.BIZ_VOCAB = { words: WORDS, days: DAYS, store: store, player: player, sayWord: sayWord, saySentence: saySentence };
 })();
 </script>
 </body>
